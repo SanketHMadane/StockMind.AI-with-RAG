@@ -245,6 +245,124 @@ Retrieves logged history of natural language prompts.
 
 ---
 
+## 📚 Financial RAG Subsystem (Financial Research Assistant)
+
+StockMind.AI includes a complete, modular, persistent **Financial Retrieval-Augmented Generation (RAG)** system that lets you upload financial PDFs (annual reports, financial statements, investor presentations, financial announcements, and earnings transcripts) and ask strictly grounded questions with verifiable page-level citations.
+
+### Core Stack
+* **PDF Extraction & Cleaning**: PyMuPDF (`pymupdf`) with page-level tracking, hyphen repair, header/footer boilerplate stripping, and graceful detection of scanned/image-only, encrypted, empty, and corrupt PDFs.
+* **Chunking**: Configurable paragraph-aware chunker (`RAG_CHUNK_SIZE`, `RAG_CHUNK_OVERLAP`) with exact page provenance.
+* **Embeddings**: Sentence Transformers using `BAAI/bge-small-en-v1.5` (384-dim, normalized, BGE query instruction prefix, lazy-loaded).
+* **Vector Storage**: Persistent **ChromaDB** (`cosine` similarity) paired with a SQLite metadata registry (`rag_metadata.db`) supporting SHA-256 duplicate detection, metadata updates, and full deletion.
+* **Retrieval (Independent of Generation)**: Top-K semantic search, case-insensitive metadata filtering (`company`, `ticker`, `financial_year`, `doc_type`, `document_ids`), similarity thresholding, insufficient-context detection, and extension interfaces (`BaseSparseRetriever`, `BaseReranker`, `reciprocal_rank_fusion`) ready for future hybrid BM25 + dense search and cross-encoder reranking.
+* **Grounded Generation**: Reuses StockMind's existing **Groq / Google Gemini** LLM configuration (`GROQ_API_KEY` or `GEMINI_API_KEY`), treats retrieved excerpts as untrusted data inside `<retrieved_evidence>` delimiters, enforces verified `[1]` citations mapped to retrieved pages, distinguishes facts from interpretation, handles multi-document comparisons, and appends a non-investment-advice disclaimer.
+
+### Financial RAG Architecture Diagram
+
+```text
+                       ┌───────────────────────────────────────────────┐
+                       │    Next.js Frontend (/financial-research)     │
+                       │  Chat • Citations • Upload • Library • Filters│
+                       └───────────────────────┬───────────────────────┘
+                                               │ REST (/api/rag/*)
+                                               ▼
+                       ┌───────────────────────────────────────────────┐
+                       │           FastAPI Router (rag/router.py)      │
+                       │  Upload Security • Pydantic v2 • Error Map    │
+                       └───────────┬───────────────────────┬───────────┘
+                                   │ Ingestion             │ Query
+                                   ▼                       ▼
+  ┌─────────────────────────────────────────┐   ┌─────────────────────────────────┐
+  │       Document Ingestion Pipeline       │   │       FinancialRetriever        │
+  │  SHA-256 Dedup → PyMuPDF → Text Clean   │   │  Query Embed (BGE prefix)       │
+  │  → Page-Scoped Chunking w/ Overlap      │   │  → Metadata Filter & Top-K      │
+  │  → SentenceTransformers (bge-small)     │   │  → Threshold & Sufficiency Gate │
+  └──────────────┬──────────────┬───────────┘   │  → [Hook: RRF Hybrid / Rerank]  │
+                 │              │               └────────┬──────────────┬─────────┘
+                 ▼              ▼                        │              │
+   ┌──────────────────┐  ┌──────────────────┐            │              │
+   │ SQLite Registry  │  │ Persistent       │◄───────────┘              │
+   │ (rag_metadata.db)│  │ ChromaDB (cosine)│                           │
+   └──────────────────┘  └──────────────────┘                           ▼
+                                                       ┌─────────────────────────────────┐
+                                                       │    GroundedAnswerGenerator      │
+                                                       │  <retrieved_evidence> Sandbox   │
+                                                       │  Groq / Gemini LLM Provider     │
+                                                       │  Citation Verification + Notice │
+                                                       └─────────────────────────────────┘
+```
+
+### Financial RAG API Endpoints
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `POST` | `/api/rag/upload` | Upload & index a PDF (multipart form: `file`, `company`, `financial_year`, `doc_type`, optional `title`, `ticker`, `source_url`, `replace_existing`, `chunk_size`, `chunk_overlap`). |
+| `POST` | `/api/rag/chat` | Ask a grounded question with optional filters (`company`, `ticker`, `financial_year`, `doc_type`, `document_ids`, `top_k`, `similarity_threshold`, `conversation_history`). |
+| `GET` | `/api/rag/documents` | List indexed documents and facet values (`companies`, `financial_years`, `doc_types`) with optional query filters. |
+| `GET` | `/api/rag/documents/{document_id}` | Fetch document metadata and a preview of indexed chunks. |
+| `PATCH` | `/api/rag/documents/{document_id}` | Update document metadata in both SQLite and ChromaDB. |
+| `DELETE` | `/api/rag/documents/{document_id}` | Remove document vectors, metadata record, and stored PDF file. |
+| `GET` | `/api/rag/health` | Check vector store, metadata DB, embedding model status, LLM configuration, and counts. |
+
+### Environment Variables
+
+Copy `backend/.env.example` to `backend/.env` and `frontend/.env.example` to `frontend/.env.local`. Never commit real API keys.
+
+Key backend variables:
+* `GROQ_API_KEY` / `GROQ_MODEL`: Primary LLM provider (reused for backtesting router & RAG generation).
+* `GEMINI_API_KEY` / `GEMINI_MODEL`: Optional fallback LLM provider.
+* `RAG_LLM_PROVIDER`: `auto` (default), `groq`, or `gemini`.
+* `RAG_EMBEDDING_MODEL`: Default `BAAI/bge-small-en-v1.5`.
+* `RAG_DATA_DIR`, `RAG_CHROMA_PERSIST_DIR`, `RAG_METADATA_DB_PATH`, `RAG_UPLOAD_DIR`: Persistent storage locations.
+* `RAG_CHUNK_SIZE` (`1000`), `RAG_CHUNK_OVERLAP` (`200`), `RAG_TOP_K` (`5`), `RAG_SIMILARITY_THRESHOLD` (`0.25`).
+* `RAG_MAX_UPLOAD_SIZE_MB` (`25`).
+
+### Standalone RAG CLI
+
+The RAG subsystem can run independently of FastAPI:
+
+```bash
+cd backend
+python -m rag.cli health
+python -m rag.cli ingest report.pdf --company "TCS" --ticker "TCS.NS" --fy "FY2025" --type annual_report
+python -m rag.cli list
+python -m rag.cli retrieve "What was FY2025 revenue?" --company "TCS"
+python -m rag.cli ask "Compare FY2025 revenue and margins" --fy "FY2025"
+python -m rag.cli delete <document_id>
+```
+
+### RAG Evaluation
+
+Run the reproducible evaluation suite using the synthetic financial dataset in `backend/rag/evaluation/`:
+
+```bash
+cd backend
+
+# Retrieval evaluation (Precision@K, Recall@K, Hit@K, MRR, Context Relevance, Insufficient-Context Accuracy)
+python -m rag.evaluation.run_eval --top-k 3 --threshold 0.35 --output eval_report.json
+
+# Include grounded generation metrics (requires GROQ_API_KEY or GEMINI_API_KEY)
+python -m rag.evaluation.run_eval --top-k 3 --threshold 0.35 --with-generation --output eval_report.json
+
+# Optional: install RAGAS dependencies
+pip install -r requirements-eval.txt
+```
+
+Generation metrics are never fabricated — they are explicitly marked `skipped` when `--with-generation` is omitted or no LLM API key is configured.
+
+### Running Tests
+
+```bash
+cd backend
+pytest -v
+
+cd ../frontend
+npm run lint
+npm run build
+```
+
+---
+
 ## 🤝 Contributing
 
 Contributions are welcome! If you'd like to improve StockMind.AI, please follow these steps:
