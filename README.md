@@ -398,6 +398,12 @@ npm run build
 
 ---
 
+## 🙏 Acknowledgements
+
+Built upon the original [StockMind.AI](https://github.com/the-amanshaikh/StockMind.AI) project by [Aman Shaikh](https://github.com/the-amanshaikh), with his permission, and substantially extended with the Financial RAG subsystem, retrieval and generation evaluation suite, and Financial Research Assistant interface.
+
+---
+
 ## 🤝 Contributing
 
 Contributions are welcome! If you'd like to improve StockMind.AI, please follow these steps:
@@ -416,5 +422,5 @@ Distributed under the MIT License. See `LICENSE` for details.
 ---
 
 <div align="center">
-  <sub>Built with ❤️ by <a href="https://github.com/the-amanshaikh">Aman Shaikh</a></sub>
+  <sub>Original StockMind.AI by <a href="https://github.com/the-amanshaikh">Aman Shaikh</a> • Financial RAG &amp; Research extensions by <a href="https://github.com/SanketHMadane">Sanket H. Madane</a></sub>
 </div>
